@@ -1,0 +1,27 @@
+{
+  "name": "agentbox",
+  "version": "0.1.0",
+  "description": "A controllable browser agent powered by LangGraph and Playwright MCP.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node scripts/start.js",
+    "setup": "node scripts/setup.js",
+    "doctor": "node scripts/setup.js --check",
+    "chat": "npm start",
+    "agent": "node src/main.js",
+    "check": "node --check src/main.js && node --check src/agent-server.js && node --check src/agent.js && node --check src/mcp-client.js && node --check src/llm-config.js",
+    "smoke": "node tests/agent-smoke.js && node scripts/python.js tests/history-smoke.py",
+    "test": "npm run check && npm run smoke"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^1.7.7",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@playwright/mcp": "0.0.86",
+    "dotenv": "^18.0.10",
+    "openai": "^7.71.0"
+  }
+}

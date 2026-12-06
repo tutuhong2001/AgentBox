@@ -1,0 +1,22 @@
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.playwright-mcp/
+.playwright-mcp-agent/
+.browser-profile/
+.env
+output/
+*.log
+.DS_Store
+Thumbs.db
+highest-liked-note-detail.png
+
+# Guard against browser artifacts written to the project root.
+/shot*.png
+/*-check.png
+/*-snap.yml
+
+# Disposable local runtime and debugging artifacts.
+.tmp/*
+!.tmp/README.md

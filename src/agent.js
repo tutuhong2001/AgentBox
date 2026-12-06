@@ -1,0 +1,92 @@
+import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
+const SYSTEM_PROMPT = `你是一个通用智能 Agent，当前可以使用 Playwright MCP 操作浏览器。
+规则：
+1. 根据用户当前消息判断是否需要调用浏览器；普通对话直接回答，不调用工具。
+2. 只能根据工具返回的页面信息陈述事实；缺失信息明确说明未知。
+3. 遇到短信验证码、图形验证码、滑块或人工身份核验时，不要尝试完成，也不要索取验证码；回复“WAIT_HUMAN: ”并说明用户需要在当前浏览器完成什么。
+4. 用户完成验证并回复“继续”后，读取当前页面并继续原任务。
+5. 不预设网站或业务流程，也不自行开始任务。`;
+
+const AgentState = Annotation.Root({
+  messages: Annotation({
+    reducer: (left, right) => left.concat(right),
+    default: () => [],
+  }),
+  iterations: Annotation({
+    reducer: (_left, right) => right,
+    default: () => 0,
+  }),
+  status: Annotation({
+    reducer: (_left, right) => right,
+    default: () => 'running',
+  }),
+});
+
+function safeArguments(raw) {
+  try {
+    return JSON.parse(raw || '{}');
+  } catch {
+    throw new Error(`工具参数不是有效 JSON：${raw}`);
+  }
+}
+
+export function createAgentboxAgent({ llm, model, mcp, maxIterations = 100 }) {
+  const tools = mcp.openAiTools();
+
+  async function agentNode(state) {
+    if (state.iterations >= maxIterations) {
+      return {
+        messages: [{ role: 'assistant', content: `已达到 ${maxIterations} 次循环上限，任务停止。` }],
+        status: 'stopped',
+      };
+    }
+
+    const response = await llm.chat.completions.create({
+      model,
+      messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...state.messages],
+      tools,
+      tool_choice: 'auto',
+    });
+    const message = response.choices[0]?.message;
+    if (!message) throw new Error('模型没有返回消息');
+    const normalized = {
+      role: 'assistant',
+      content: message.content ?? '',
+      ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
+    };
+    if (normalized.content) console.log(`\nAgent：${normalized.content}`);
+    return { messages: [normalized], iterations: state.iterations + 1 };
+  }
+
+  function routeAfterAgent(state) {
+    const last = state.messages.at(-1);
+    if (last?.tool_calls?.length) return 'tools';
+    return END;
+  }
+
+  async function toolNode(state) {
+    const calls = state.messages.at(-1)?.tool_calls ?? [];
+    const results = [];
+    for (const call of calls) {
+      const name = call.function.name;
+      console.log(`\nMCP：${name}`);
+      try {
+        const content = await mcp.call(name, safeArguments(call.function.arguments));
+        results.push({ role: 'tool', tool_call_id: call.id, content });
+      } catch (error) {
+        results.push({ role: 'tool', tool_call_id: call.id, content: `工具错误：${error.message}` });
+      }
+    }
+    return { messages: results };
+  }
+
+  const graph = new StateGraph(AgentState)
+    .addNode('agent', agentNode)
+    .addNode('tools', toolNode)
+    .addEdge(START, 'agent')
+    .addConditionalEdges('agent', routeAfterAgent, ['tools', END])
+    .addEdge('tools', 'agent')
+    .compile();
+
+  return graph;
+}
