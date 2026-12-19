@@ -1,13 +1,32 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { mkdirSync } from 'node:fs';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const artifactDir = join(projectRoot, '.tmp', 'browser-artifacts');
+const defaultPolicyPath = join(projectRoot, 'config', 'mcp-tools.json');
 const supportedBrowsers = new Set(['chrome', 'firefox', 'webkit', 'msedge']);
 const artifactTools = new Set(['browser_snapshot', 'browser_take_screenshot']);
+const playwrightTools = new Set([
+  'browser_navigate',
+  'browser_navigate_back',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_press_key',
+  'browser_select_option',
+  'browser_wait_for',
+  'browser_tabs',
+  'browser_close',
+  'browser_evaluate',
+  'browser_console_messages',
+  'browser_take_screenshot',
+]);
 
 export function redirectArtifactArgs(name, args = {}) {
   const redirected = { ...args };
@@ -31,6 +50,45 @@ function browserName() {
   return browser;
 }
 
+function parseJsonArray(value, fallback, label) {
+  if (!value?.trim()) return fallback;
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error(`${label} 必须是 JSON 数组`);
+  }
+  if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
+    throw new Error(`${label} 必须是字符串 JSON 数组`);
+  }
+  return parsed;
+}
+
+function globMatches(pattern, value) {
+  const escaped = String(pattern)
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replaceAll('*', '.*');
+  return new RegExp(`^${escaped}$`, 'i').test(value);
+}
+
+export function toolAllowed(policy = {}, toolName) {
+  const allow = Array.isArray(policy.allow) && policy.allow.length ? policy.allow : ['*'];
+  const deny = Array.isArray(policy.deny) ? policy.deny : [];
+  return allow.some(pattern => globMatches(pattern, toolName)) &&
+    !deny.some(pattern => globMatches(pattern, toolName));
+}
+
+function loadPolicies() {
+  const configuredPath = process.env.AGENTBOX_MCP_POLICY?.trim();
+  const policyPath = configuredPath ? resolve(projectRoot, configuredPath) : defaultPolicyPath;
+  if (!existsSync(policyPath)) return {};
+  try {
+    return JSON.parse(readFileSync(policyPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`无法读取 MCP 策略 ${policyPath}：${error.message}`);
+  }
+}
+
 function renderToolResult(result) {
   return (result.content ?? []).map(item => {
     if (item.type === 'text') return item.text;
@@ -39,59 +97,138 @@ function renderToolResult(result) {
   }).join('\n').slice(0, 30_000);
 }
 
-export class PlaywrightMcpClient {
-  constructor() {
-    mkdirSync(artifactDir, { recursive: true });
-    const args = [
-      join(projectRoot, 'node_modules', '@playwright', 'mcp', 'cli.js'),
-      '--browser', browserName(),
-      '--output-dir', artifactDir,
-      '--ignore-roots',
-    ];
-    if (process.env.AGENTBOX_ISOLATED === '1') {
-      args.push('--isolated');
-    } else {
-      args.push('--user-data-dir', join(projectRoot, '.browser-profile'));
-    }
-    if (process.env.AGENTBOX_HEADLESS === '1') args.push('--headless');
+function exposedToolName(provider, originalName) {
+  if (provider === 'playwright') return originalName;
+  const raw = `${provider}__${originalName}`;
+  const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (sanitized.length <= 64) return sanitized;
+  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 8);
+  return `${sanitized.slice(0, 55)}_${digest}`;
+}
 
-    this.transport = new StdioClientTransport({
-      command: process.execPath,
-      args,
-      cwd: projectRoot,
-      stderr: 'pipe',
-    });
-    this.serverErrors = '';
-    this.transport.stderr?.on('data', chunk => {
-      this.serverErrors = (this.serverErrors + String(chunk)).slice(-4_000);
-    });
-    this.client = new Client({ name: 'agentbox-agent', version: '0.2.0' });
+function providerLabel(provider) {
+  return { playwright: 'Browser', gmail: 'Gmail', github: 'GitHub' }[provider] ?? provider;
+}
+
+function playwrightTransport() {
+  mkdirSync(artifactDir, { recursive: true });
+  const args = [
+    join(projectRoot, 'node_modules', '@playwright', 'mcp', 'cli.js'),
+    '--browser', browserName(),
+    '--output-dir', artifactDir,
+    '--ignore-roots',
+  ];
+  if (process.env.AGENTBOX_ISOLATED === '1') {
+    args.push('--isolated');
+  } else {
+    args.push('--user-data-dir', join(projectRoot, '.browser-profile'));
+  }
+  if (process.env.AGENTBOX_HEADLESS === '1') args.push('--headless');
+  return new StdioClientTransport({
+    command: process.execPath,
+    args,
+    cwd: projectRoot,
+    stderr: 'pipe',
+  });
+}
+
+function gmailTransport() {
+  const command = process.env.AGENTBOX_GMAIL_MCP_COMMAND?.trim() || 'gws';
+  const args = parseJsonArray(process.env.AGENTBOX_GMAIL_MCP_ARGS, ['mcp'], 'AGENTBOX_GMAIL_MCP_ARGS');
+  return new StdioClientTransport({ command, args, cwd: projectRoot, stderr: 'pipe' });
+}
+
+function githubTransport() {
+  const url = process.env.GITHUB_MCP_URL?.trim() || 'https://api.githubcopilot.com/mcp/';
+  const token = process.env.AGENTBOX_GITHUB_TOKEN?.trim();
+  if (!token) throw new Error('缺少 AGENTBOX_GITHUB_TOKEN');
+  return new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+}
+
+export class AgentboxMcpClient {
+  constructor() {
+    this.policies = loadPolicies();
+    this.providers = new Map();
+    this.toolRoutes = new Map();
+    this.tools = [];
+    this.providerStatus = {};
+  }
+
+  async connectProvider(provider, transportFactory, { required = false, toolFilter } = {}) {
+    const policy = this.policies[provider] ?? {};
+    if (policy.enabled === false) {
+      this.providerStatus[provider] = { state: 'disabled', tools: 0 };
+      return;
+    }
+
+    let client;
+    try {
+      const transport = transportFactory();
+      let serverErrors = '';
+      transport.stderr?.on('data', chunk => {
+        serverErrors = (serverErrors + String(chunk)).slice(-4_000);
+      });
+      client = new Client({ name: `agentbox-${provider}`, version: '0.3.0' });
+      await client.connect(transport);
+      const listed = await client.listTools();
+      const available = listed.tools.filter(tool =>
+        (!toolFilter || toolFilter(tool)) && toolAllowed(policy, tool.name));
+
+      if (required && (!available.some(tool => tool.name === 'browser_navigate') ||
+          !available.some(tool => tool.name === 'browser_snapshot'))) {
+        throw new Error('Playwright MCP 缺少 browser_navigate 或 browser_snapshot');
+      }
+      if (!required && available.length === 0) {
+        throw new Error(`${providerLabel(provider)} MCP 没有可用工具，请检查服务与策略配置`);
+      }
+
+      for (const tool of available) {
+        const exposedName = exposedToolName(provider, tool.name);
+        if (this.toolRoutes.has(exposedName)) {
+          throw new Error(`MCP 工具名称冲突：${exposedName}`);
+        }
+        this.toolRoutes.set(exposedName, { provider, originalName: tool.name, client });
+        this.tools.push({
+          ...tool,
+          name: exposedName,
+          description: `[${providerLabel(provider)}] ${tool.description ?? tool.name}`,
+        });
+      }
+      this.providers.set(provider, { client, getServerErrors: () => serverErrors });
+      this.providerStatus[provider] = { state: 'connected', tools: available.length };
+    } catch (error) {
+      if (client) await client.close().catch(() => {});
+      this.providerStatus[provider] = { state: 'error', tools: 0, error: error.message };
+      if (required) throw error;
+    }
   }
 
   async connect() {
-    await this.client.connect(this.transport);
-    const listed = await this.client.listTools();
-    const allowed = new Set([
-      'browser_navigate',
-      'browser_navigate_back',
-      'browser_snapshot',
-      'browser_click',
-      'browser_type',
-      'browser_fill_form',
-      'browser_press_key',
-      'browser_select_option',
-      'browser_wait_for',
-      'browser_tabs',
-      'browser_close',
-      'browser_evaluate',
-      'browser_console_messages',
-      'browser_take_screenshot',
-    ]);
-    this.tools = listed.tools.filter(tool => allowed.has(tool.name));
-    if (!this.tools.some(tool => tool.name === 'browser_navigate') ||
-        !this.tools.some(tool => tool.name === 'browser_snapshot')) {
-      throw new Error('Playwright MCP 缺少 browser_navigate 或 browser_snapshot');
+    await this.connectProvider('playwright', playwrightTransport, {
+      required: true,
+      toolFilter: tool => playwrightTools.has(tool.name),
+    });
+
+    const optional = [];
+    if (process.env.AGENTBOX_GMAIL_MCP === '1') {
+      optional.push(this.connectProvider('gmail', gmailTransport, {
+        toolFilter: tool => /^gmail(?:[_.:-]|$)/i.test(tool.name),
+      }));
+    } else {
+      this.providerStatus.gmail = { state: 'disabled', tools: 0 };
     }
+    if (process.env.AGENTBOX_GITHUB_MCP === '1') {
+      optional.push(this.connectProvider('github', githubTransport));
+    } else {
+      this.providerStatus.github = { state: 'disabled', tools: 0 };
+    }
+    await Promise.all(optional);
+  }
+
+  status() {
+    return structuredClone(this.providerStatus);
   }
 
   openAiTools() {
@@ -106,16 +243,21 @@ export class PlaywrightMcpClient {
   }
 
   async call(name, args) {
-    if (!this.tools.some(tool => tool.name === name)) {
-      throw new Error(`不允许调用 MCP 工具：${name}`);
-    }
-    const result = await this.client.callTool({ name, arguments: redirectArtifactArgs(name, args) });
+    const route = this.toolRoutes.get(name);
+    if (!route) throw new Error(`不允许调用 MCP 工具：${name}`);
+    const callArgs = route.provider === 'playwright'
+      ? redirectArtifactArgs(route.originalName, args)
+      : args;
+    const result = await route.client.callTool({ name: route.originalName, arguments: callArgs });
     const text = renderToolResult(result);
     if (result.isError) throw new Error(text || `${name} 调用失败`);
     return text || '工具执行成功，但没有文本结果。';
   }
 
   async close() {
-    await this.client.close();
+    await Promise.allSettled([...this.providers.values()].map(({ client }) => client.close()));
   }
 }
+
+// 保留旧名称，避免外部脚本在升级时立即失效。
+export const PlaywrightMcpClient = AgentboxMcpClient;

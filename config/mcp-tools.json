@@ -1,0 +1,12 @@
+{
+  "gmail": {
+    "enabled": true,
+    "allow": ["*"],
+    "deny": []
+  },
+  "github": {
+    "enabled": true,
+    "allow": ["*"],
+    "deny": []
+  }
+}

@@ -3,14 +3,14 @@ import http from 'node:http';
 import OpenAI from 'openai';
 import { createAgentboxAgent } from './agent.js';
 import { resolveLlmConfig } from './llm-config.js';
-import { PlaywrightMcpClient } from './mcp-client.js';
+import { AgentboxMcpClient } from './mcp-client.js';
 
 const host = '127.0.0.1';
 const port = Number(process.env.AGENT_SERVER_PORT || 8765);
 const browserHome = (process.env.AGENTBOX_BROWSER_HOME || 'https://www.bing.com/').trim();
 const config = resolveLlmConfig();
 const llm = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
-const mcp = new PlaywrightMcpClient();
+const mcp = new AgentboxMcpClient();
 
 function json(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -18,6 +18,8 @@ function json(response, status, value) {
 }
 
 function toolLabel(name) {
+  if (name.startsWith('gmail__')) return `Gmail：${name.slice('gmail__'.length)}`;
+  if (name.startsWith('github__')) return `GitHub：${name.slice('github__'.length)}`;
   const labels = {
     browser_navigate: '打开网页',
     browser_navigate_back: '返回上一页',
@@ -78,6 +80,8 @@ function sanitizeValue(value, key = '', context = '') {
 }
 
 function toolSuccessSummary(name) {
+  if (name.startsWith('gmail__')) return 'Gmail 操作已完成。';
+  if (name.startsWith('github__')) return 'GitHub 操作已完成。';
   const summaries = {
     browser_navigate: '页面已打开，并获取了当前页面状态。',
     browser_navigate_back: '已返回上一页，并获取了当前页面状态。',
@@ -155,7 +159,7 @@ let queue = Promise.resolve();
 
 const server = http.createServer((request, response) => {
   if (request.method === 'GET' && request.url === '/health') {
-    return json(response, 200, { ready: true, model: `${config.label}/${config.model}`, mcp: 'playwright' });
+    return json(response, 200, { ready: true, model: `${config.label}/${config.model}`, mcp: mcp.status() });
   }
   if (request.method === 'POST' && request.url === '/chat') {
     queue = queue.then(async () => {
@@ -244,7 +248,8 @@ const server = http.createServer((request, response) => {
 });
 
 server.listen(port, host, () => {
-  console.log(`Agent ready: http://${host}:${port} (${config.label}/${config.model}, Playwright MCP)`);
+  console.log(`Agent ready: http://${host}:${port} (${config.label}/${config.model})`);
+  console.log(`MCP: ${JSON.stringify(mcp.status())}`);
 });
 
 async function shutdown() {

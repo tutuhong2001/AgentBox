@@ -2,7 +2,7 @@ import 'dotenv/config';
 import OpenAI from 'openai';
 import { createAgentboxAgent } from './agent.js';
 import { resolveLlmConfig } from './llm-config.js';
-import { PlaywrightMcpClient } from './mcp-client.js';
+import { AgentboxMcpClient } from './mcp-client.js';
 
 const goal = process.argv.slice(2).join(' ').trim();
 if (!goal) {
@@ -22,11 +22,12 @@ const llm = new OpenAI({
   apiKey: llmConfig.apiKey,
   baseURL: llmConfig.baseURL,
 });
-const mcp = new PlaywrightMcpClient();
+const mcp = new AgentboxMcpClient();
 
 try {
-  console.log('正在连接 Playwright MCP…');
+  console.log('正在连接 MCP…');
   await mcp.connect();
+  console.log(`MCP：${JSON.stringify(mcp.status())}`);
   console.log(`模型：${llmConfig.label} / ${llmConfig.model}`);
   console.log(`目标：${goal}`);
   const graph = createAgentboxAgent({ llm, model: llmConfig.model, mcp });

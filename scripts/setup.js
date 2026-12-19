@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -83,12 +84,25 @@ export async function ensureReady() {
 }
 
 async function doctor() {
+  const env = parseEnvFile();
   console.log(`Node.js: ${process.version} ${nodeVersionOk() ? '✓' : '✗（需要 >=20）'}`);
   const python = findSystemPython();
   console.log(`Python: ${python?.version || '未找到 Python 3.10+'} ${python ? '✓' : '✗'}`);
   console.log(`Node 依赖: ${nodeDependenciesReady() ? '✓' : '未安装或需要更新'}`);
   console.log(`Python 虚拟环境: ${existsSync(venvPython) ? '✓' : '未创建'}`);
-  console.log(`浏览器: ${selectedBrowser(parseEnvFile())}`);
+  console.log(`浏览器: ${selectedBrowser(env)}`);
+  if (env.AGENTBOX_GMAIL_MCP === '1') {
+    const command = env.AGENTBOX_GMAIL_MCP_COMMAND || 'gws';
+    const probe = spawnSync(command, ['--version'], { encoding: 'utf8', windowsHide: true });
+    console.log(`Gmail MCP: ${probe.error ? `✗（找不到命令 ${command}）` : '已启用，等待运行时验证授权'}`);
+  } else {
+    console.log('Gmail MCP: 未启用');
+  }
+  if (env.AGENTBOX_GITHUB_MCP === '1') {
+    console.log(`GitHub MCP: ${env.AGENTBOX_GITHUB_TOKEN ? '已启用，Token 已配置' : '✗（缺少 AGENTBOX_GITHUB_TOKEN）'}`);
+  } else {
+    console.log('GitHub MCP: 未启用');
+  }
   try {
     validateModelConfig();
     console.log('模型配置: ✓');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createAgentboxAgent } from '../src/agent.js';
 import { resolveLlmConfig } from '../src/llm-config.js';
-import { redirectArtifactArgs } from '../src/mcp-client.js';
+import { redirectArtifactArgs, toolAllowed } from '../src/mcp-client.js';
 
 assert.equal(resolveLlmConfig({ LLM_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'test' }).model, 'deepseek-chat');
 assert.equal(resolveLlmConfig({ LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'test' }).model, 'gpt-5-mini');
@@ -13,6 +13,9 @@ assert.equal(
   redirectArtifactArgs('browser_snapshot', { filename: 'C:\\temp\\filter-snap.yml' }).filename.replaceAll('\\', '/'),
   '.tmp/browser-artifacts/filter-snap.yml',
 );
+assert.equal(toolAllowed({ allow: ['*'], deny: [] }, 'send_email'), true);
+assert.equal(toolAllowed({ allow: ['*'], deny: ['delete_*'] }, 'delete_email'), false);
+assert.equal(toolAllowed({ allow: ['get_*'], deny: [] }, 'send_email'), false);
 
 let modelCalls = 0;
 let toolCalls = 0;
