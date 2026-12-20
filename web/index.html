@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agentbox</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f7f7f8; color: #202123; }
+    main { width: min(920px, 100%); min-height: 100vh; margin: auto; padding: 28px 18px 126px; }
+    header { padding: 0 8px 20px; }
+    h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -.03em; }
+    header p { margin: 0; color: #5f6368; line-height: 1.6; }
+    details.notice { margin-top: 14px; color: #5f6368; }
+    details.notice p { margin: 10px 0 0; }
+    #chat { display: flex; flex-direction: column; gap: 14px; }
+    .message { max-width: 88%; padding: 13px 16px; border: 1px solid #e3e3e3; border-radius: 16px; line-height: 1.55; box-shadow: 0 1px 2px rgba(0, 0, 0, .03); }
+    .user { align-self: flex-end; background: #e8f0fe; border-color: #d2e3fc; }
+    .assistant { align-self: flex-start; background: white; }
+    .message pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+    .process { margin-bottom: 12px; color: #5f6368; }
+    .process summary { cursor: pointer; font-weight: 600; }
+    .process pre { margin-top: 10px; padding: 10px; background: #f7f7f8; border-radius: 8px; font-size: 13px; }
+    form { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); width: min(920px, 100%); padding: 18px 18px 22px; background: linear-gradient(transparent, #f7f7f8 25%); }
+    .composer { display: flex; gap: 10px; padding: 9px; background: white; border: 1px solid #d6d6d6; border-radius: 18px; box-shadow: 0 8px 28px rgba(0, 0, 0, .09); }
+    textarea { flex: 1; min-height: 46px; max-height: 180px; resize: none; border: 0; outline: 0; padding: 11px; font: inherit; background: transparent; }
+    button { align-self: flex-end; border: 0; border-radius: 12px; padding: 11px 18px; background: #111827; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .45; cursor: default; }
+    #error { color: #b42318; padding: 8px 4px 0; font-size: 14px; }
+    @media (max-width: 600px) { main { padding-top: 18px; } .message { max-width: 96%; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>agentbox</h1>
+      <p>描述你想完成的任务，智能体可以联网搜索、浏览网页和调用工具。</p>
+      <details class="notice">
+        <summary>使用须知</summary>
+        <p>🔒 智能体使用独立浏览器环境，不会读取日常浏览器的登录状态。遇到登录、验证码或身份验证时，请手动完成后回复“继续”。</p>
+      </details>
+    </header>
+    <section id="chat" aria-live="polite"></section>
+  </main>
+  <form id="form">
+    <div class="composer">
+      <textarea id="message" placeholder="输入你希望智能体完成的任务……" required></textarea>
+      <button id="send" type="submit">发送</button>
+    </div>
+    <div id="error"></div>
+  </form>
+  <script>
+    const FINAL_MARKER = '<!-- agentbox:final-answer -->';
+    const chat = document.querySelector('#chat');
+    const form = document.querySelector('#form');
+    const input = document.querySelector('#message');
+    const send = document.querySelector('#send');
+    const errorBox = document.querySelector('#error');
+    const history = [];
+
+    function addMessage(role, content) {
+      const box = document.createElement('article');
+      box.className = `message ${role}`;
+      chat.appendChild(box);
+      updateMessage(box, content);
+      box.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      return box;
+    }
+
+    function appendPre(parent, content) {
+      const pre = document.createElement('pre');
+      pre.textContent = content;
+      parent.appendChild(pre);
+    }
+
+    function updateMessage(box, content) {
+      box.replaceChildren();
+      if (!content.includes(FINAL_MARKER)) {
+        appendPre(box, content);
+        return;
+      }
+      const parts = content.split(FINAL_MARKER);
+      const processText = parts.shift()
+        .replace(/<\/?details>/g, '')
+        .replace(/<summary>.*?<\/summary>/s, '')
+        .trim();
+      const finalText = parts.join(FINAL_MARKER).replace(/^\s*### 最终结果\s*/, '').trim();
+      if (processText) {
+        const details = document.createElement('details');
+        details.className = 'process';
+        const summary = document.createElement('summary');
+        summary.textContent = '查看工具执行过程';
+        details.appendChild(summary);
+        appendPre(details, processText);
+        box.appendChild(details);
+      }
+      appendPre(box, finalText);
+    }
+
+    async function submitMessage(message) {
+      const priorHistory = history.slice();
+      history.push({ role: 'user', content: message });
+      addMessage('user', message);
+      const answer = addMessage('assistant', '正在连接…');
+      let latest = '';
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, history: priorHistory })
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(await response.text() || `HTTP ${response.status}`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const result = await reader.read();
+        buffer += decoder.decode(result.value || new Uint8Array(), { stream: !result.done });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          latest = JSON.parse(line).text;
+          updateMessage(answer, latest);
+          answer.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        }
+        if (result.done) break;
+      }
+      if (buffer.trim()) {
+        latest = JSON.parse(buffer).text;
+        updateMessage(answer, latest);
+      }
+      history.push({ role: 'assistant', content: latest });
+    }
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+      input.value = '';
+      input.disabled = send.disabled = true;
+      errorBox.textContent = '';
+      try {
+        await submitMessage(message);
+      } catch (error) {
+        errorBox.textContent = `请求失败：${error.message}`;
+      } finally {
+        input.disabled = send.disabled = false;
+        input.focus();
+      }
+    });
+
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+  </script>
+</body>
+</html>

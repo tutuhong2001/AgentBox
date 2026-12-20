@@ -1,15 +1,22 @@
 from pathlib import Path
 import sys
-
-from gradio.components.chatbot import Message, TextMessage
+import threading
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import FINAL_ANSWER_MARKER, normalize_history, render_final, render_process
+from app import (
+    FINAL_ANSWER_MARKER,
+    ThreadingHTTPServer,
+    UIHandler,
+    normalize_history,
+    render_final,
+    render_process,
+)
 
 
 history = [
     {"role": "user", "content": [{"text": "计算2+4", "type": "text"}]},
-    Message(role="assistant", content=[TextMessage(text="6")]),
+    {"role": "assistant", "content": [{"text": "6"}]},
     {"role": "user", "content": "刚才我让你算了什么"},
 ]
 
@@ -47,4 +54,22 @@ assert "https://example.com" in rendered_process
 assert "Page Title: Example" in rendered_process
 assert "✅ 成功" in rendered_process
 assert FINAL_ANSWER_MARKER in render_final(tool_runs, [1], "完成。")
-print("Gradio 历史上下文转换测试通过。")
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), UIHandler)
+thread = threading.Thread(target=server.serve_forever)
+thread.daemon = True
+thread.start()
+try:
+    base_url = "http://127.0.0.1:{}".format(server.server_port)
+    with urlopen(base_url + "/", timeout=2) as response:
+        page = response.read().decode("utf-8")
+    assert "<title>agentbox</title>" in page
+    assert "fetch('/api/chat'" in page
+    with urlopen(base_url + "/health", timeout=2) as response:
+        assert response.read() == b'{"ok":true}'
+finally:
+    server.shutdown()
+    server.server_close()
+    thread.join(2)
+
+print("HTML 前端历史上下文转换测试通过。")

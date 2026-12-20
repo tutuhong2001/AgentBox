@@ -6,7 +6,8 @@ const SYSTEM_PROMPT = `你是一个通用智能 Agent，当前可以使用浏览
 3. 遇到短信验证码、图形验证码、滑块或人工身份核验时，不要尝试完成，也不要索取验证码；回复“WAIT_HUMAN: ”并说明用户需要在当前浏览器完成什么。
 4. 用户完成验证并回复“继续”后，读取当前页面并继续原任务。
 5. 不预设网站或业务流程，也不自行开始任务。
-6. 只有用户明确要求时才能执行发送或删除邮件、修改仓库、合并 PR 等外部写操作；不可在回复中泄露令牌或认证信息。`;
+6. 只有用户明确要求时才能执行发送或删除邮件、修改仓库、合并 PR 等外部写操作；不可在回复中泄露令牌或认证信息。
+7. 当用户要求授权、登录或连接 Gmail/Google 时，调用 gmail__gmail_auth_login 工具，并把返回的授权链接原样提供给用户，不要编造或改写链接；用户完成授权后可调用 gmail__gmail_auth_status 确认状态。`;
 
 const AgentState = Annotation.Root({
   messages: Annotation({
@@ -31,7 +32,13 @@ function safeArguments(raw) {
   }
 }
 
-export function createAgentboxAgent({ llm, model, mcp, maxIterations = 100 }) {
+export function createAgentboxAgent({
+  llm,
+  model,
+  mcp,
+  maxIterations = 100,
+  printToolResults = false,
+}) {
   const tools = mcp.openAiTools();
 
   async function agentNode(state) {
@@ -71,12 +78,14 @@ export function createAgentboxAgent({ llm, model, mcp, maxIterations = 100 }) {
     for (const call of calls) {
       const name = call.function.name;
       console.log(`\nMCP：${name}`);
+      let content;
       try {
-        const content = await mcp.call(name, safeArguments(call.function.arguments));
-        results.push({ role: 'tool', tool_call_id: call.id, content });
+        content = await mcp.call(name, safeArguments(call.function.arguments));
       } catch (error) {
-        results.push({ role: 'tool', tool_call_id: call.id, content: `工具错误：${error.message}` });
+        content = `工具错误：${error.message}`;
       }
+      if (printToolResults) console.log(`MCP 返回：\n${content}`);
+      results.push({ role: 'tool', tool_call_id: call.id, content });
     }
     return { messages: results };
   }

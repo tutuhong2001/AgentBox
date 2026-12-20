@@ -1,21 +1,41 @@
 import atexit
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+from socketserver import ThreadingMixIn
 import shutil
 import subprocess
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-
-from dotenv import load_dotenv
-
+import webbrowser
 
 ROOT = Path(__file__).resolve().parent
-load_dotenv(ROOT / ".env")
-os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
-print("正在加载 Gradio，请稍候…")
-import gradio as gr
+
+
+def load_env_file(path):
+    if not path.exists():
+        return
+    with path.open("r", encoding="utf-8-sig") as env_file:
+        for raw_line in env_file:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if not key or not key.replace("_", "a").isalnum() or key[0].isdigit():
+                continue
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            else:
+                value = value.split(" #", 1)[0].rstrip()
+            os.environ.setdefault(key, value)
+
+
+load_env_file(ROOT / ".env")
 
 
 AGENT_HOST = "127.0.0.1"
@@ -207,32 +227,92 @@ def reply(message, history):
         yield f"运行失败：{error}"
 
 
-demo = gr.ChatInterface(
-    fn=reply,
-    title="agentbox",
-    description=(
-        "描述你想完成的任务，智能体可以通过联网搜索、浏览网页和调用工具，"
-        "自主收集信息并协助你完成任务。\n\n"
-        "<details>\n"
-        "<summary><strong>使用须知</strong></summary>\n\n"
-        "🔒 **独立浏览器环境：** 智能体不会读取你日常浏览器的登录状态。"
-        "登录信息可能会暂时保留，以便继续完成任务；请勿登录不必要的敏感账户。\n\n"
-        "⚠️ **需要人工操作：** 遇到登录、验证码或其他身份验证时，"
-        "请在打开的浏览器中手动完成，然后回到对话中回复“继续”。\n\n"
-        "</details>"
-    ),
-    textbox=gr.Textbox(
-        placeholder="输入你希望智能体完成的任务……",
-        container=False,
-    ),
-)
+FRONTEND_PATH = ROOT / "web" / "index.html"
+
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class UIHandler(BaseHTTPRequestHandler):
+    server_version = "agentbox/0.3"
+
+    def log_message(self, format_string, *args):
+        return
+
+    def send_bytes(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_text(self, status, text, content_type="text/plain; charset=utf-8"):
+        self.send_bytes(status, text.encode("utf-8"), content_type)
+
+    def do_GET(self):
+        if self.path == "/":
+            self.send_bytes(200, FRONTEND_PATH.read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/health":
+            self.send_text(200, '{"ok":true}', "application/json; charset=utf-8")
+        elif self.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+        else:
+            self.send_text(404, "Not found")
+
+    def do_POST(self):
+        if self.path != "/api/chat":
+            self.send_text(404, "Not found")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 1024 * 1024:
+                raise ValueError("请求大小无效")
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            message = payload.get("message")
+            history = payload.get("history", [])
+            if not isinstance(message, str) or not message.strip() or not isinstance(history, list):
+                raise ValueError("message 或 history 格式无效")
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            self.send_text(400, "请求无效：{}".format(error))
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for text in reply(message.strip(), history):
+                line = json.dumps({"text": text}, ensure_ascii=False) + "\n"
+                self.wfile.write(line.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def serve_ui():
+    port = int(os.getenv("AGENTBOX_UI_PORT", os.getenv("GRADIO_SERVER_PORT", "7860")))
+    server = ThreadingHTTPServer(("127.0.0.1", port), UIHandler)
+    url = "http://127.0.0.1:{}".format(port)
+    print("本地界面：{}".format(url))
+    open_browser = os.getenv("AGENTBOX_UI_INBROWSER", os.getenv("GRADIO_INBROWSER", "1")) == "1"
+    if open_browser:
+        threading.Timer(0.2, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("正在停止 agentbox…")
+    finally:
+        server.server_close()
+        stop_agent()
 
 
 if __name__ == "__main__":
     health = start_agent()
     print(f"Agent 已就绪：{health['model']} + {health['mcp']}")
-    demo.launch(
-        server_name="127.0.0.1",
-        server_port=int(os.getenv("GRADIO_SERVER_PORT", "7860")),
-        inbrowser=os.getenv("GRADIO_INBROWSER", "1") == "1",
-    )
+    serve_ui()

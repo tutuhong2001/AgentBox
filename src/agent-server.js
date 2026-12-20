@@ -8,6 +8,7 @@ import { AgentboxMcpClient } from './mcp-client.js';
 const host = '127.0.0.1';
 const port = Number(process.env.AGENT_SERVER_PORT || 8765);
 const browserHome = (process.env.AGENTBOX_BROWSER_HOME || 'https://www.bing.com/').trim();
+const printToolResults = process.env.AGENTBOX_PRINT_TOOL_RESULTS === '1';
 const config = resolveLlmConfig();
 const llm = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
 const mcp = new AgentboxMcpClient();
@@ -147,14 +148,32 @@ function conversation(history, message) {
   return messages;
 }
 
+async function ensureGmailAuthorization() {
+  if (process.env.AGENTBOX_GMAIL_MCP !== '1') return;
+  if (mcp.status().gmail?.state !== 'connected') return;
+  const toolName = 'gmail__gmail_auth_login';
+  if (!mcp.openAiTools().some(item => item.function?.name === toolName)) return;
+  try {
+    const result = await mcp.call(toolName, {});
+    const payload = JSON.parse(result);
+    if (payload.authorized || !payload.url) return;
+    console.log('\nGmail 尚未授权（只读），请打开以下链接完成 Google 授权：');
+    console.log(payload.url);
+    console.log('完成授权后可直接在对话中使用 Gmail 工具。\n');
+  } catch (error) {
+    console.warn(`Gmail 授权自动启动失败：${error.message}`);
+  }
+}
+
 await mcp.connect();
+await ensureGmailAuthorization();
 try {
   await mcp.call('browser_navigate', { url: browserHome });
 } catch (error) {
   console.warn(`浏览器启动页打开失败：${error.message}`);
   await mcp.call('browser_snapshot', {});
 }
-const graph = createAgentboxAgent({ llm, model: config.model, mcp });
+const graph = createAgentboxAgent({ llm, model: config.model, mcp, printToolResults });
 let queue = Promise.resolve();
 
 const server = http.createServer((request, response) => {
@@ -218,7 +237,9 @@ const server = http.createServer((request, response) => {
               ...record,
               status: 'error',
               summary: '工具执行失败。',
-              preview: shortText(content.replace(/^工具错误：/, ''), 300),
+              preview: printToolResults
+                ? shortText(content.replace(/^工具错误：/, ''), 300)
+                : '',
             });
           } else {
             send({
@@ -226,7 +247,7 @@ const server = http.createServer((request, response) => {
               ...record,
               status: 'success',
               summary: toolSuccessSummary(record.tool),
-              preview: resultPreview(content),
+              preview: printToolResults ? resultPreview(content) : '',
             });
           }
         }

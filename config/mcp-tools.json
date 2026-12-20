@@ -1,7 +1,14 @@
 {
   "gmail": {
     "enabled": true,
-    "allow": ["*"],
+    "allow": [
+      "gmail_auth_status",
+      "gmail_auth_login",
+      "gmail_search_threads",
+      "gmail_get_thread",
+      "gmail_get_message",
+      "gmail_list_labels"
+    ],
     "deny": []
   },
   "github": {

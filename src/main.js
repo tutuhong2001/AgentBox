@@ -5,6 +5,7 @@ import { resolveLlmConfig } from './llm-config.js';
 import { AgentboxMcpClient } from './mcp-client.js';
 
 const goal = process.argv.slice(2).join(' ').trim();
+const printToolResults = process.env.AGENTBOX_PRINT_TOOL_RESULTS === '1';
 if (!goal) {
   console.error('未提供 Agent 目标。纯对话请运行 npm run chat；调用 Agent 时使用 npm run agent -- "你的目标"。');
   process.exit(1);
@@ -30,7 +31,7 @@ try {
   console.log(`MCP：${JSON.stringify(mcp.status())}`);
   console.log(`模型：${llmConfig.label} / ${llmConfig.model}`);
   console.log(`目标：${goal}`);
-  const graph = createAgentboxAgent({ llm, model: llmConfig.model, mcp });
+  const graph = createAgentboxAgent({ llm, model: llmConfig.model, mcp, printToolResults });
   const result = await graph.invoke({
     messages: [{ role: 'user', content: goal }],
     iterations: 0,

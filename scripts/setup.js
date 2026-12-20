@@ -9,6 +9,8 @@ import {
   npmCommand,
   npmPrefixArgs,
   parseEnvFile,
+  pythonVersion,
+  requiredPythonVersion,
   root,
   run,
   selectedBrowser,
@@ -41,15 +43,23 @@ function ensureNodeDependencies() {
 
 function ensurePythonEnvironment() {
   const python = findSystemPython();
-  if (!python) throw new Error('需要 Python 3.10 或更高版本，请安装后重新运行');
+  if (!python) throw new Error(`需要 Python ${requiredPythonVersion}，请安装该精确版本后重新运行`);
+  if (existsSync(venvPython)) {
+    const currentVenvVersion = pythonVersion(venvPython);
+    if (currentVenvVersion !== `Python ${requiredPythonVersion}`) {
+      throw new Error(
+        `.venv 当前为 ${currentVenvVersion || '未知版本'}，需要 Python ${requiredPythonVersion}；` +
+        '请删除现有 .venv 后重新运行 npm start',
+      );
+    }
+  }
   if (!existsSync(venvPython)) {
     console.log(`正在创建 Python 虚拟环境（${python.version}）…`);
     run(python.command, [...python.prefix, '-m', 'venv', '.venv']);
   }
   const requirementsHash = hashFile(requirementsPath);
   if (!existsSync(requirementsMarker) || readFileSync(requirementsMarker, 'utf8').trim() !== requirementsHash) {
-    console.log('正在安装 Python 依赖…');
-    run(venvPython, ['-m', 'pip', 'install', '--disable-pip-version-check', '-r', 'requirements.txt']);
+    console.log('Python 端无需安装第三方依赖。');
     writeFileSync(requirementsMarker, `${requirementsHash}\n`, 'utf8');
   }
 }
@@ -87,9 +97,10 @@ async function doctor() {
   const env = parseEnvFile();
   console.log(`Node.js: ${process.version} ${nodeVersionOk() ? '✓' : '✗（需要 >=20）'}`);
   const python = findSystemPython();
-  console.log(`Python: ${python?.version || '未找到 Python 3.10+'} ${python ? '✓' : '✗'}`);
+  const venvVersion = existsSync(venvPython) ? pythonVersion(venvPython) : '';
+  console.log(`Python: ${python?.version || `未找到 Python ${requiredPythonVersion}`} ${python ? '✓' : '✗'}`);
   console.log(`Node 依赖: ${nodeDependenciesReady() ? '✓' : '未安装或需要更新'}`);
-  console.log(`Python 虚拟环境: ${existsSync(venvPython) ? '✓' : '未创建'}`);
+  console.log(`Python 虚拟环境: ${venvVersion || '未创建'} ${venvVersion === `Python ${requiredPythonVersion}` ? '✓' : '✗'}`);
   console.log(`浏览器: ${selectedBrowser(env)}`);
   if (env.AGENTBOX_GMAIL_MCP === '1') {
     const command = env.AGENTBOX_GMAIL_MCP_COMMAND || 'gws';

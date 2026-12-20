@@ -9,6 +9,7 @@ export const isWindows = process.platform === 'win32';
 export const npmCommand = isWindows ? (process.env.ComSpec || 'cmd.exe') : 'npm';
 export const npmPrefixArgs = isWindows ? ['/d', '/s', '/c', 'npm'] : [];
 export const venvPython = resolve(root, '.venv', isWindows ? 'Scripts/python.exe' : 'bin/python');
+export const requiredPythonVersion = '3.6.8';
 
 export function hashFile(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -31,17 +32,23 @@ function probe(command, args) {
 }
 
 export function findSystemPython() {
+  const localPython = process.env.LOCALAPPDATA
+    ? resolve(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python36', 'python.exe')
+    : null;
   const candidates = isWindows
-    ? [['py', ['-3']], ['python', []]]
-    : [['python3', []], ['python', []]];
+    ? [[localPython, []], ['py', ['-3.6']], ['python', []]].filter(([command]) => command)
+    : [['python3.6', []], ['python3', []], ['python', []]];
   for (const [command, prefix] of candidates) {
     const version = probe(command, [...prefix, '--version']);
-    const match = version.match(/Python (\d+)\.(\d+)/);
-    if (match && (Number(match[1]) > 3 || Number(match[2]) >= 10)) {
+    if (version === `Python ${requiredPythonVersion}`) {
       return { command, prefix, version };
     }
   }
   return null;
+}
+
+export function pythonVersion(command, prefix = []) {
+  return probe(command, [...prefix, '--version']);
 }
 
 export function parseEnvFile(path = resolve(root, '.env')) {

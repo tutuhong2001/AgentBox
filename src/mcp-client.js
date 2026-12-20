@@ -135,7 +135,24 @@ function playwrightTransport() {
 function gmailTransport() {
   const command = process.env.AGENTBOX_GMAIL_MCP_COMMAND?.trim() || 'gws';
   const args = parseJsonArray(process.env.AGENTBOX_GMAIL_MCP_ARGS, ['mcp'], 'AGENTBOX_GMAIL_MCP_ARGS');
-  return new StdioClientTransport({ command, args, cwd: projectRoot, stderr: 'pipe' });
+  const env = {};
+  const inheritedKeys = [
+    'GOOGLE_WORKSPACE_CLI_CLIENT_ID',
+    'GOOGLE_WORKSPACE_CLI_CLIENT_SECRET',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'all_proxy',
+    'no_proxy',
+  ];
+  for (const key of inheritedKeys) {
+    const value = process.env[key]?.trim();
+    if (value) env[key] = value;
+  }
+  return new StdioClientTransport({ command, args, cwd: projectRoot, env, stderr: 'pipe' });
 }
 
 function githubTransport() {

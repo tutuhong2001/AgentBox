@@ -61,12 +61,42 @@ const mcp = {
 };
 
 const graph = createAgentboxAgent({ llm, model: 'test-model', mcp, maxIterations: 4 });
-const result = await graph.invoke({
-  messages: [{ role: 'user', content: '读取当前页面' }],
-  iterations: 0,
-  status: 'running',
-});
+const originalLog = console.log;
+const defaultLogs = [];
+console.log = (...values) => defaultLogs.push(values.join(' '));
+let result;
+try {
+  result = await graph.invoke({
+    messages: [{ role: 'user', content: '读取当前页面' }],
+    iterations: 0,
+    status: 'running',
+  });
+} finally {
+  console.log = originalLog;
+}
 assert.equal(modelCalls, 2);
 assert.equal(toolCalls, 1);
 assert.equal(result.messages.at(-1).content, '页面读取完成。');
+assert.equal(defaultLogs.some(line => line.includes('MCP 返回：')), false);
+
+modelCalls = 0;
+const verboseLogs = [];
+console.log = (...values) => verboseLogs.push(values.join(' '));
+try {
+  const verboseGraph = createAgentboxAgent({
+    llm,
+    model: 'test-model',
+    mcp,
+    maxIterations: 4,
+    printToolResults: true,
+  });
+  await verboseGraph.invoke({
+    messages: [{ role: 'user', content: '再次读取当前页面' }],
+    iterations: 0,
+    status: 'running',
+  });
+} finally {
+  console.log = originalLog;
+}
+assert.equal(verboseLogs.some(line => line.includes('MCP 返回：\nAgent开发工程师')), true);
 console.log('Agent 循环冒烟测试通过：模型 → MCP → 模型 → 完成。');

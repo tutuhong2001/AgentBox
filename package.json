@@ -13,8 +13,8 @@
     "doctor": "node scripts/setup.js --check",
     "chat": "npm start",
     "agent": "node src/main.js",
-    "check": "node --check src/main.js && node --check src/agent-server.js && node --check src/agent.js && node --check src/mcp-client.js && node --check src/llm-config.js",
-    "smoke": "node tests/agent-smoke.js && node scripts/python.js tests/history-smoke.py",
+    "check": "node --check src/main.js && node --check src/agent-server.js && node --check src/agent.js && node --check src/mcp-client.js && node --check src/llm-config.js && node --check scripts/gws-gmail-mcp.js",
+    "smoke": "node tests/agent-smoke.js && node tests/gws-gmail-mcp-smoke.js && node scripts/python.js tests/history-smoke.py",
     "test": "npm run check && npm run smoke"
   },
   "dependencies": {
